@@ -64,7 +64,7 @@ router.post('/upload', upload.single('dataset'), async (req: Request, res: Respo
       });
     }
 
-    const { projectId } = req.body;
+    const { projectId, branch = 'main' } = req.body;
     
     if (!projectId) {
       return res.status(400).json({
@@ -85,6 +85,7 @@ router.post('/upload', upload.single('dataset'), async (req: Request, res: Respo
       id: `dataset-${datasetIdCounter++}-${crypto.randomBytes(4).toString('hex')}`,
       name: req.file.originalname,
       project_id: projectId,
+      branch: branch, // Add branch information
       size: req.file.size,
       rows: mockRows,
       columns: mockColumns,
@@ -493,6 +494,39 @@ router.post('/:id/revert', async (req: Request, res: Response) => {
     res.status(500).json({
       success: false,
       message: 'Failed to revert dataset',
+      error: error instanceof Error ? error.message : 'Unknown error'
+    });
+  }
+});
+
+/**
+ * GET /api/datasets/project/:projectId
+ * Get datasets by project ID and branch (with branch isolation)
+ */
+router.get('/project/:projectId', async (req: Request, res: Response) => {
+  try {
+    const { projectId } = req.params;
+    const { branch = 'main' } = req.query;
+    
+    // Filter datasets by project ID and branch for proper isolation
+    const projectDatasets = datasets.filter(d => 
+      d.project_id === projectId && d.branch === branch
+    );
+    
+    logger.info(`Fetched ${projectDatasets.length} datasets for project ${projectId} on branch ${branch}`);
+
+    res.json({
+      success: true,
+      datasets: projectDatasets,
+      count: projectDatasets.length,
+      project_id: projectId,
+      branch: branch
+    });
+  } catch (error) {
+    logger.error('Get project datasets error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Failed to get project datasets',
       error: error instanceof Error ? error.message : 'Unknown error'
     });
   }

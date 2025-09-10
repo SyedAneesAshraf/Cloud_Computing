@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
+import DataViewer from './DataViewer';
 
 interface DatasetVersion {
   id: string;
@@ -20,6 +21,8 @@ interface Branch {
   commit_hash: string;
   is_main: boolean;
   created_at: string;
+  ahead_count?: number;
+  behind_count?: number;
 }
 
 interface VersionControlProps {
@@ -29,8 +32,8 @@ interface VersionControlProps {
 }
 
 /**
- * Real Version Control Component
- * Implements Git-like versioning for datasets
+ * Enhanced Version Control Component
+ * Implements Git-like versioning for datasets with improved UX
  */
 export const VersionControl: React.FC<VersionControlProps> = ({ 
   datasetId, 
@@ -41,11 +44,16 @@ export const VersionControl: React.FC<VersionControlProps> = ({
   const [branches, setBranches] = useState<Branch[]>([]);
   const [currentBranch, setCurrentBranch] = useState('main');
   const [loading, setLoading] = useState(false);
+  const [branchesLoading, setBranchesLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showCommitForm, setShowCommitForm] = useState(false);
   const [commitMessage, setCommitMessage] = useState('');
   const [showBranchForm, setShowBranchForm] = useState(false);
   const [newBranchName, setNewBranchName] = useState('');
+  const [commitLoading, setCommitLoading] = useState(false);
+  const [branchCreating, setBranchCreating] = useState(false);
+  const [showDataViewer, setShowDataViewer] = useState(false);
+  const [selectedVersion, setSelectedVersion] = useState<DatasetVersion | null>(null);
 
   const API_BASE = 'http://localhost:3001/api';
 
@@ -58,10 +66,31 @@ export const VersionControl: React.FC<VersionControlProps> = ({
     setLoading(true);
     setError(null);
     try {
-      const response = await fetch(`${API_BASE}/datasets/${datasetId}/versions?branch=${currentBranch}`);
+      const response = await fetch(`${API_BASE}/versions/${datasetId}/commits?branch=${currentBranch}&limit=20`);
       if (response.ok) {
         const data = await response.json();
-        setVersions(data.versions || []);
+        
+        if (data.success && data.commits) {
+          // Map backend commit format to frontend version format
+          const mappedVersions = data.commits.map((commit: any) => ({
+            id: commit.id,
+            version: commit.short_hash,
+            commit_hash: commit.hash,
+            message: commit.message,
+            author: commit.author,
+            created_at: commit.timestamp,
+            changes_summary: {
+              rows_added: commit.changes?.rows_added || 0,
+              rows_deleted: commit.changes?.rows_deleted || 0,
+              columns_modified: (commit.changes?.columns_added || 0) + (commit.changes?.columns_deleted || 0)
+            },
+            file_size: commit.stats?.file_size || 0
+          }));
+          
+          setVersions(mappedVersions);
+        } else {
+          setVersions([]);
+        }
       } else {
         throw new Error(`HTTP ${response.status}: ${response.statusText}`);
       }
@@ -74,14 +103,38 @@ export const VersionControl: React.FC<VersionControlProps> = ({
   };
 
   const fetchBranches = async () => {
+    setBranchesLoading(true);
     try {
-      const response = await fetch(`${API_BASE}/datasets/${datasetId}/branches`);
+      const response = await fetch(`${API_BASE}/versions/${datasetId}/branches`);
       if (response.ok) {
         const data = await response.json();
-        setBranches(data.branches || []);
+        
+        if (data.success && data.branches) {
+          // Map backend branch format to frontend format
+          const mappedBranches = data.branches.map((branch: any) => ({
+            name: branch.name,
+            commit_hash: branch.commit_hash,
+            is_main: branch.is_main,
+            created_at: branch.created_at,
+            ahead_count: branch.commits_ahead || 0,
+            behind_count: branch.commits_behind || 0
+          }));
+          
+          setBranches(mappedBranches);
+          
+          // Ensure current branch exists in the list
+          const branchExists = mappedBranches.some((b: Branch) => b.name === currentBranch);
+          if (!branchExists && mappedBranches.length > 0) {
+            setCurrentBranch(mappedBranches[0].name);
+          }
+        } else {
+          setBranches([]);
+        }
       }
     } catch (err) {
       console.error('Error fetching branches:', err);
+    } finally {
+      setBranchesLoading(false);
     }
   };
 
@@ -89,28 +142,39 @@ export const VersionControl: React.FC<VersionControlProps> = ({
     e.preventDefault();
     if (!commitMessage.trim()) return;
 
+    setCommitLoading(true);
     try {
-      const response = await fetch(`${API_BASE}/datasets/${datasetId}/commit`, {
+      const response = await fetch(`${API_BASE}/versions/${datasetId}/commits`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
           message: commitMessage.trim(),
-          branch: currentBranch,
+          branch: currentBranch
         }),
       });
 
       if (response.ok) {
         const data = await response.json();
-        setVersions(prev => [data.version, ...prev]);
-        setCommitMessage('');
-        setShowCommitForm(false);
+        if (data.success) {
+          setCommitMessage('');
+          setShowCommitForm(false);
+          await fetchVersions(); // Refresh versions
+          await fetchBranches(); // Refresh branches to update commit counts
+          alert('✅ Commit created successfully!');
+        } else {
+          alert(`❌ Failed to create commit: ${data.message}`);
+        }
       } else {
-        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+        const errorData = await response.json();
+        alert(`❌ Failed to create commit: ${errorData.message || response.statusText}`);
       }
     } catch (err) {
-      setError(`Failed to create commit: ${err}`);
+      console.error('Error creating commit:', err);
+      alert(`❌ Failed to create commit: ${err}`);
+    } finally {
+      setCommitLoading(false);
     }
   };
 
@@ -118,8 +182,9 @@ export const VersionControl: React.FC<VersionControlProps> = ({
     e.preventDefault();
     if (!newBranchName.trim()) return;
 
+    setBranchCreating(true);
     try {
-      const response = await fetch(`${API_BASE}/datasets/${datasetId}/branches`, {
+      const response = await fetch(`${API_BASE}/versions/${datasetId}/branches`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -132,19 +197,64 @@ export const VersionControl: React.FC<VersionControlProps> = ({
 
       if (response.ok) {
         const data = await response.json();
-        setBranches(prev => [...prev, data.branch]);
-        setNewBranchName('');
-        setShowBranchForm(false);
+        if (data.success) {
+          setNewBranchName('');
+          setShowBranchForm(false);
+          await fetchBranches(); // Refresh branches
+          
+          // Automatically switch to the new branch
+          setCurrentBranch(data.branch.name);
+          alert('✅ Branch created successfully!');
+        } else {
+          alert(`❌ Failed to create branch: ${data.message}`);
+        }
+      } else {
+        const errorData = await response.json();
+        alert(`❌ Failed to create branch: ${errorData.message || response.statusText}`);
+      }
+    } catch (err) {
+      console.error('Error creating branch:', err);
+      alert(`❌ Failed to create branch: ${err}`);
+    } finally {
+      setBranchCreating(false);
+    }
+  };
+
+  const switchBranch = useCallback((branchName: string) => {
+    if (branchName !== currentBranch) {
+      setCurrentBranch(branchName);
+      setError(null); // Clear any existing errors when switching branches
+    }
+  }, [currentBranch]);
+
+  const deleteBranch = async (branchName: string) => {
+    if (branchName === 'main') {
+      setError('Cannot delete the main branch');
+      return;
+    }
+
+    if (!confirm(`Are you sure you want to delete branch "${branchName}"? This action cannot be undone.`)) {
+      return;
+    }
+
+    try {
+      const response = await fetch(`${API_BASE}/datasets/${datasetId}/branches/${branchName}`, {
+        method: 'DELETE',
+      });
+
+      if (response.ok) {
+        setBranches(prev => prev.filter(b => b.name !== branchName));
+        
+        // Switch to main if deleting current branch
+        if (branchName === currentBranch) {
+          setCurrentBranch('main');
+        }
       } else {
         throw new Error(`HTTP ${response.status}: ${response.statusText}`);
       }
     } catch (err) {
-      setError(`Failed to create branch: ${err}`);
+      setError(`Failed to delete branch: ${err}`);
     }
-  };
-
-  const switchBranch = (branchName: string) => {
-    setCurrentBranch(branchName);
   };
 
   const revertToVersion = async (versionId: string) => {
@@ -192,322 +302,351 @@ export const VersionControl: React.FC<VersionControlProps> = ({
   };
 
   return (
-    <div style={{ padding: '1.5rem' }}>
-      <div style={{ 
-        display: 'flex', 
-        justifyContent: 'space-between', 
-        alignItems: 'center', 
-        marginBottom: '2rem' 
-      }}>
-        <h2 style={{ margin: 0, color: '#1f2937' }}>
-          🔄 Version Control - {datasetName}
-        </h2>
-        <div style={{ display: 'flex', gap: '1rem' }}>
-          <button
-            onClick={() => setShowBranchForm(true)}
-            style={{
-              backgroundColor: '#8b5cf6',
-              color: 'white',
-              padding: '0.5rem 1rem',
-              borderRadius: '6px',
-              border: 'none',
-              cursor: 'pointer',
-              fontSize: '0.875rem'
-            }}
-          >
-            🌿 New Branch
-          </button>
-          <button
-            onClick={() => setShowCommitForm(true)}
-            style={{
-              backgroundColor: '#10b981',
-              color: 'white',
-              padding: '0.5rem 1rem',
-              borderRadius: '6px',
-              border: 'none',
-              cursor: 'pointer',
-              fontSize: '0.875rem'
-            }}
-          >
-            💾 Commit Changes
-          </button>
+    <div className="p-6 max-w-7xl mx-auto">
+      {/* Header */}
+      <div className="mb-8">
+        <div className="flex items-center justify-between mb-4">
+          <div>
+            <h2 className="text-3xl font-bold text-gray-900 mb-2">
+              🔄 Version Control
+            </h2>
+            <p className="text-gray-600">
+              Manage versions and branches for <span className="font-semibold text-blue-600">{datasetName}</span>
+            </p>
+          </div>
+          <div className="flex space-x-3">
+            <button
+              onClick={() => setShowBranchForm(true)}
+              className="flex items-center space-x-2 px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 transition-colors"
+            >
+              <span>🌿</span>
+              <span>New Branch</span>
+            </button>
+            <button
+              onClick={() => setShowCommitForm(true)}
+              className="flex items-center space-x-2 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors"
+            >
+              <span>💾</span>
+              <span>Commit Changes</span>
+            </button>
+          </div>
         </div>
+
+        {/* Error Display */}
+        {error && (
+          <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-lg">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center">
+                <span className="text-red-500 text-lg mr-2">⚠️</span>
+                <p className="text-red-700">{error}</p>
+              </div>
+              <button 
+                onClick={() => setError(null)}
+                className="text-red-500 hover:text-red-700"
+              >
+                ✕
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
-      {error && (
-        <div style={{
-          backgroundColor: '#fee2e2',
-          color: '#dc2626',
-          padding: '1rem',
-          borderRadius: '8px',
-          marginBottom: '1rem'
-        }}>
-          {error}
-        </div>
-      )}
-
-      {/* Branch Selector */}
-      <div style={{ marginBottom: '1.5rem' }}>
-        <label style={{ display: 'block', marginBottom: '0.5rem', fontWeight: 'bold' }}>
-          Current Branch:
-        </label>
-        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-          {branches.map(branch => (
-            <button
-              key={branch.name}
-              onClick={() => switchBranch(branch.name)}
-              style={{
-                backgroundColor: currentBranch === branch.name ? '#3b82f6' : '#f3f4f6',
-                color: currentBranch === branch.name ? 'white' : '#374151',
-                padding: '0.5rem 1rem',
-                borderRadius: '6px',
-                border: 'none',
-                cursor: 'pointer',
-                fontSize: '0.875rem'
-              }}
-            >
-              🌿 {branch.name} {branch.is_main && '(main)'}
-            </button>
-          ))}
+      {/* Branch Management */}
+      <div className="mb-8">
+        <div className="bg-white rounded-xl border border-gray-200 p-6">
+          <h3 className="text-lg font-semibold text-gray-900 mb-4">Current Branch</h3>
+          <div className="flex flex-wrap gap-2">
+            {branchesLoading ? (
+              <div className="flex items-center space-x-2">
+                <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-blue-600"></div>
+                <span className="text-gray-500">Loading branches...</span>
+              </div>
+            ) : branches.length === 0 ? (
+              <div className="text-gray-500 italic">No branches found</div>
+            ) : (
+              branches.map(branch => (
+                <div key={branch.name} className="flex items-center">
+                  <button
+                    onClick={() => switchBranch(branch.name)}
+                    className={`flex items-center space-x-2 px-4 py-2 rounded-lg border transition-all ${
+                      currentBranch === branch.name
+                        ? 'bg-blue-50 border-blue-300 text-blue-700'
+                        : 'bg-gray-50 border-gray-300 text-gray-700 hover:bg-gray-100'
+                    }`}
+                  >
+                    <span>🌿</span>
+                    <span className="font-medium">{branch.name}</span>
+                    {branch.is_main && (
+                      <span className="text-xs px-2 py-1 bg-green-100 text-green-700 rounded-full">
+                        main
+                      </span>
+                    )}
+                    {branch.ahead_count && branch.ahead_count > 0 && (
+                      <span className="text-xs px-2 py-1 bg-blue-100 text-blue-700 rounded-full">
+                        +{branch.ahead_count}
+                      </span>
+                    )}
+                    {branch.behind_count && branch.behind_count > 0 && (
+                      <span className="text-xs px-2 py-1 bg-orange-100 text-orange-700 rounded-full">
+                        -{branch.behind_count}
+                      </span>
+                    )}
+                  </button>
+                  {!branch.is_main && branch.name !== currentBranch && (
+                    <button
+                      onClick={() => deleteBranch(branch.name)}
+                      className="ml-2 p-2 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors"
+                      title={`Delete ${branch.name} branch`}
+                    >
+                      🗑️
+                    </button>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
         </div>
       </div>
 
       {/* Commit Form */}
       {showCommitForm && (
-        <div style={{
-          backgroundColor: 'white',
-          padding: '1.5rem',
-          borderRadius: '8px',
-          boxShadow: '0 4px 6px rgba(0, 0, 0, 0.1)',
-          marginBottom: '2rem'
-        }}>
-          <h3 style={{ marginTop: 0, color: '#1f2937' }}>💾 Create New Commit</h3>
-          <form onSubmit={createCommit}>
-            <div style={{ marginBottom: '1rem' }}>
-              <label style={{ display: 'block', marginBottom: '0.5rem', fontWeight: 'bold' }}>
-                Commit Message *
-              </label>
-              <input
-                type="text"
-                value={commitMessage}
-                onChange={(e) => setCommitMessage(e.target.value)}
-                style={{
-                  width: '100%',
-                  padding: '0.75rem',
-                  border: '1px solid #d1d5db',
-                  borderRadius: '6px',
-                  fontSize: '1rem'
-                }}
-                placeholder="Describe your changes..."
-                required
-              />
-            </div>
-            <div style={{ display: 'flex', gap: '1rem' }}>
-              <button
-                type="submit"
-                style={{
-                  backgroundColor: '#10b981',
-                  color: 'white',
-                  padding: '0.75rem 1.5rem',
-                  borderRadius: '6px',
-                  border: 'none',
-                  cursor: 'pointer',
-                  fontWeight: 'bold'
-                }}
-              >
-                💾 Commit
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowCommitForm(false)}
-                style={{
-                  backgroundColor: '#6b7280',
-                  color: 'white',
-                  padding: '0.75rem 1.5rem',
-                  borderRadius: '6px',
-                  border: 'none',
-                  cursor: 'pointer'
-                }}
-              >
-                Cancel
-              </button>
-            </div>
-          </form>
+        <div className="mb-8">
+          <div className="bg-white rounded-xl border border-gray-200 p-6 shadow-sm">
+            <h3 className="text-lg font-semibold text-gray-900 mb-4">💾 Create New Commit</h3>
+            <form onSubmit={createCommit} className="space-y-4">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-2">
+                  Commit Message *
+                </label>
+                <input
+                  type="text"
+                  value={commitMessage}
+                  onChange={(e) => setCommitMessage(e.target.value)}
+                  className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                  placeholder="Describe your changes..."
+                  required
+                />
+                <p className="mt-1 text-sm text-gray-500">
+                  Target branch: <span className="font-medium text-blue-600">{currentBranch}</span>
+                </p>
+              </div>
+              <div className="flex space-x-3">
+                <button
+                  type="submit"
+                  disabled={commitLoading || !commitMessage.trim()}
+                  className={`flex items-center space-x-2 px-6 py-3 rounded-lg font-medium transition-colors ${
+                    commitLoading || !commitMessage.trim()
+                      ? 'bg-gray-300 text-gray-500 cursor-not-allowed'
+                      : 'bg-green-600 text-white hover:bg-green-700'
+                  }`}
+                >
+                  {commitLoading ? (
+                    <>
+                      <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div>
+                      <span>Committing...</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>💾</span>
+                      <span>Commit</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowCommitForm(false)}
+                  className="px-6 py-3 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300 transition-colors"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
 
       {/* Branch Form */}
       {showBranchForm && (
-        <div style={{
-          backgroundColor: 'white',
-          padding: '1.5rem',
-          borderRadius: '8px',
-          boxShadow: '0 4px 6px rgba(0, 0, 0, 0.1)',
-          marginBottom: '2rem'
-        }}>
-          <h3 style={{ marginTop: 0, color: '#1f2937' }}>🌿 Create New Branch</h3>
-          <form onSubmit={createBranch}>
-            <div style={{ marginBottom: '1rem' }}>
-              <label style={{ display: 'block', marginBottom: '0.5rem', fontWeight: 'bold' }}>
-                Branch Name *
-              </label>
-              <input
-                type="text"
-                value={newBranchName}
-                onChange={(e) => setNewBranchName(e.target.value)}
-                style={{
-                  width: '100%',
-                  padding: '0.75rem',
-                  border: '1px solid #d1d5db',
-                  borderRadius: '6px',
-                  fontSize: '1rem'
-                }}
-                placeholder="e.g., feature/new-analysis"
-                required
-              />
-              <p style={{ fontSize: '0.875rem', color: '#6b7280', margin: '0.5rem 0 0 0' }}>
-                Will branch from: <strong>{currentBranch}</strong>
-              </p>
-            </div>
-            <div style={{ display: 'flex', gap: '1rem' }}>
-              <button
-                type="submit"
-                style={{
-                  backgroundColor: '#8b5cf6',
-                  color: 'white',
-                  padding: '0.75rem 1.5rem',
-                  borderRadius: '6px',
-                  border: 'none',
-                  cursor: 'pointer',
-                  fontWeight: 'bold'
-                }}
-              >
-                🌿 Create Branch
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowBranchForm(false)}
-                style={{
-                  backgroundColor: '#6b7280',
-                  color: 'white',
-                  padding: '0.75rem 1.5rem',
-                  borderRadius: '6px',
-                  border: 'none',
-                  cursor: 'pointer'
-                }}
-              >
-                Cancel
-              </button>
-            </div>
-          </form>
+        <div className="mb-8">
+          <div className="bg-white rounded-xl border border-gray-200 p-6 shadow-sm">
+            <h3 className="text-lg font-semibold text-gray-900 mb-4">🌿 Create New Branch</h3>
+            <form onSubmit={createBranch} className="space-y-4">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-2">
+                  Branch Name *
+                </label>
+                <input
+                  type="text"
+                  value={newBranchName}
+                  onChange={(e) => setNewBranchName(e.target.value)}
+                  className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-purple-500"
+                  placeholder="e.g., feature/new-analysis"
+                  required
+                />
+                <p className="mt-1 text-sm text-gray-500">
+                  Will branch from: <span className="font-medium text-purple-600">{currentBranch}</span>
+                </p>
+              </div>
+              <div className="flex space-x-3">
+                <button
+                  type="submit"
+                  disabled={branchCreating || !newBranchName.trim()}
+                  className={`flex items-center space-x-2 px-6 py-3 rounded-lg font-medium transition-colors ${
+                    branchCreating || !newBranchName.trim()
+                      ? 'bg-gray-300 text-gray-500 cursor-not-allowed'
+                      : 'bg-purple-600 text-white hover:bg-purple-700'
+                  }`}
+                >
+                  {branchCreating ? (
+                    <>
+                      <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div>
+                      <span>Creating...</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>🌿</span>
+                      <span>Create Branch</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowBranchForm(false)}
+                  className="px-6 py-3 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300 transition-colors"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
 
       {/* Version History */}
-      <div style={{ backgroundColor: 'white', borderRadius: '8px', overflow: 'hidden' }}>
-        <h3 style={{ 
-          margin: 0, 
-          padding: '1rem 1.5rem', 
-          backgroundColor: '#f9fafb', 
-          borderBottom: '1px solid #e5e7eb',
-          color: '#1f2937'
-        }}>
-          📚 Version History ({currentBranch})
-        </h3>
+      <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
+        <div className="px-6 py-4 bg-gray-50 border-b border-gray-200">
+          <div className="flex items-center justify-between">
+            <h3 className="text-lg font-semibold text-gray-900">
+              📚 Version History
+            </h3>
+            <div className="flex items-center space-x-2 text-sm text-gray-600">
+              <span>Branch:</span>
+              <span className="px-2 py-1 bg-blue-100 text-blue-700 rounded-full font-medium">
+                {currentBranch}
+              </span>
+            </div>
+          </div>
+        </div>
         
         {loading ? (
-          <div style={{ padding: '2rem', textAlign: 'center' }}>
-            <div style={{ fontSize: '1.5rem', marginBottom: '1rem' }}>🔄</div>
-            <p>Loading version history...</p>
+          <div className="p-8 text-center">
+            <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600 mx-auto mb-4"></div>
+            <p className="text-gray-600">Loading version history...</p>
           </div>
         ) : versions.length === 0 ? (
-          <div style={{ padding: '2rem', textAlign: 'center' }}>
-            <div style={{ fontSize: '2rem', marginBottom: '1rem' }}>📝</div>
-            <p style={{ color: '#6b7280' }}>No versions yet. Create your first commit!</p>
+          <div className="p-12 text-center">
+            <div className="text-6xl mb-4">📝</div>
+            <h4 className="text-lg font-semibold text-gray-900 mb-2">No Versions Yet</h4>
+            <p className="text-gray-600">Create your first commit to start tracking changes!</p>
           </div>
         ) : (
-          <div>
+          <div className="divide-y divide-gray-100">
             {versions.map((version, index) => (
               <div
                 key={version.id}
-                style={{
-                  padding: '1.5rem',
-                  borderBottom: index < versions.length - 1 ? '1px solid #e5e7eb' : 'none',
-                  cursor: 'pointer',
-                  transition: 'background-color 0.2s'
-                }}
+                className="p-6 hover:bg-gray-50 cursor-pointer transition-colors group"
                 onClick={() => onVersionSelect(version)}
-                onMouseOver={(e) => e.currentTarget.style.backgroundColor = '#f9fafb'}
-                onMouseOut={(e) => e.currentTarget.style.backgroundColor = 'white'}
               >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'start' }}>
-                  <div style={{ flex: 1 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.5rem' }}>
-                      <span style={{ fontSize: '1.2rem' }}>
+                <div className="flex items-start justify-between">
+                  <div className="flex-1 min-w-0">
+                    {/* Header */}
+                    <div className="flex items-center space-x-3 mb-3">
+                      <span className="text-2xl">
                         {getChangeIcon(version.changes_summary)}
                       </span>
-                      <strong style={{ color: '#1f2937' }}>v{version.version}</strong>
-                      <span style={{ 
-                        backgroundColor: '#f3f4f6', 
-                        color: '#374151', 
-                        padding: '0.25rem 0.5rem', 
-                        borderRadius: '4px', 
-                        fontSize: '0.75rem',
-                        fontFamily: 'monospace'
-                      }}>
-                        {version.commit_hash.substring(0, 8)}
-                      </span>
+                      <div className="flex items-center space-x-2">
+                        <span className="text-lg font-semibold text-gray-900">
+                          v{version.version}
+                        </span>
+                        <span className="inline-flex items-center px-2 py-1 rounded-md text-xs font-mono bg-gray-100 text-gray-700">
+                          {version.commit_hash.substring(0, 8)}
+                        </span>
+                        {index === 0 && (
+                          <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-green-100 text-green-700">
+                            Latest
+                          </span>
+                        )}
+                      </div>
                     </div>
                     
-                    <p style={{ 
-                      margin: '0 0 0.5rem 0', 
-                      color: '#1f2937', 
-                      fontWeight: '500' 
-                    }}>
+                    {/* Commit Message */}
+                    <p className="text-gray-900 font-medium mb-3 group-hover:text-blue-600 transition-colors">
                       {version.message}
                     </p>
                     
-                    <div style={{ 
-                      display: 'flex', 
-                      gap: '1rem', 
-                      fontSize: '0.875rem', 
-                      color: '#6b7280' 
-                    }}>
-                      <span>👤 {version.author}</span>
-                      <span>📅 {new Date(version.created_at).toLocaleString()}</span>
-                      <span>💾 {formatFileSize(version.file_size)}</span>
+                    {/* Metadata */}
+                    <div className="flex flex-wrap items-center gap-4 text-sm text-gray-600 mb-3">
+                      <div className="flex items-center space-x-1">
+                        <span>👤</span>
+                        <span>{version.author}</span>
+                      </div>
+                      <div className="flex items-center space-x-1">
+                        <span>📅</span>
+                        <span>{new Date(version.created_at).toLocaleString('en-US', {
+                          year: 'numeric',
+                          month: 'short',
+                          day: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit'
+                        })}</span>
+                      </div>
+                      <div className="flex items-center space-x-1">
+                        <span>💾</span>
+                        <span>{formatFileSize(version.file_size)}</span>
+                      </div>
                     </div>
                     
+                    {/* Changes Summary */}
                     {version.changes_summary && (
-                      <div style={{ 
-                        display: 'flex', 
-                        gap: '1rem', 
-                        fontSize: '0.75rem', 
-                        color: '#9ca3af',
-                        marginTop: '0.5rem'
-                      }}>
-                        <span>+{version.changes_summary.rows_added} rows</span>
-                        <span>-{version.changes_summary.rows_deleted} rows</span>
-                        <span>~{version.changes_summary.columns_modified} cols</span>
+                      <div className="flex flex-wrap items-center gap-3 text-xs">
+                        {version.changes_summary.rows_added > 0 && (
+                          <span className="inline-flex items-center px-2 py-1 rounded-full bg-green-100 text-green-700">
+                            +{version.changes_summary.rows_added} rows
+                          </span>
+                        )}
+                        {version.changes_summary.rows_deleted > 0 && (
+                          <span className="inline-flex items-center px-2 py-1 rounded-full bg-red-100 text-red-700">
+                            -{version.changes_summary.rows_deleted} rows
+                          </span>
+                        )}
+                        {version.changes_summary.columns_modified > 0 && (
+                          <span className="inline-flex items-center px-2 py-1 rounded-full bg-yellow-100 text-yellow-700">
+                            ~{version.changes_summary.columns_modified} columns
+                          </span>
+                        )}
                       </div>
                     )}
                   </div>
                   
-                  <div style={{ display: 'flex', gap: '0.5rem' }}>
+                  {/* Actions */}
+                  <div className="flex items-center space-x-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedVersion(version);
+                        setShowDataViewer(true);
+                      }}
+                      className="p-2 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
+                      title="View dataset at this version"
+                    >
+                      👁️
+                    </button>
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
                         revertToVersion(version.id);
                       }}
-                      style={{
-                        backgroundColor: '#f59e0b',
-                        color: 'white',
-                        padding: '0.5rem',
-                        borderRadius: '4px',
-                        border: 'none',
-                        cursor: 'pointer',
-                        fontSize: '0.75rem'
-                      }}
+                      className="p-2 text-orange-600 hover:bg-orange-50 rounded-lg transition-colors"
                       title="Revert to this version"
                     >
                       ↩️
@@ -519,6 +658,42 @@ export const VersionControl: React.FC<VersionControlProps> = ({
           </div>
         )}
       </div>
+
+      {/* Data Viewer Modal */}
+      {showDataViewer && selectedVersion && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-lg max-w-6xl w-full max-h-[90vh] flex flex-col">
+            {/* Modal Header */}
+            <div className="flex items-center justify-between p-6 border-b border-gray-200">
+              <div>
+                <h3 className="text-lg font-semibold text-gray-900">Dataset Viewer</h3>
+                <p className="text-sm text-gray-600">
+                  Version {selectedVersion.version} • {selectedVersion.message}
+                </p>
+              </div>
+              <button
+                onClick={() => {
+                  setShowDataViewer(false);
+                  setSelectedVersion(null);
+                }}
+                className="p-2 text-gray-400 hover:text-gray-600 rounded-lg transition-colors"
+              >
+                ✕
+              </button>
+            </div>
+            
+            {/* Modal Content */}
+            <div className="flex-1 overflow-hidden">
+              <DataViewer
+                datasetId={datasetId}
+                datasetName={datasetName}
+                branch={currentBranch}
+                commit={selectedVersion.commit_hash}
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

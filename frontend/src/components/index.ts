@@ -4,6 +4,7 @@
 export { ProjectManager } from './ProjectManager';
 export { DatasetManager } from './DatasetManager';
 export { VersionControl } from './VersionControl';
+export { default as DataViewer } from './DataViewer';
 
 // Auth Components (TODO: Implement)
 export const Login = () => {

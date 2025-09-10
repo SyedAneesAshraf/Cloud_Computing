@@ -13,8 +13,8 @@ interface ProjectManagerProps {
 }
 
 /**
- * Real Project Management Component
- * Handles CRUD operations for data science projects
+ * Enhanced Project Management Component
+ * Handles CRUD operations for data science projects with improved UX
  */
 export const ProjectManager: React.FC<ProjectManagerProps> = ({ onProjectSelect }) => {
   const [projects, setProjects] = useState<Project[]>([]);
@@ -22,6 +22,9 @@ export const ProjectManager: React.FC<ProjectManagerProps> = ({ onProjectSelect 
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [newProject, setNewProject] = useState({ name: '', description: '' });
   const [error, setError] = useState<string | null>(null);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [sortBy, setSortBy] = useState<'name' | 'created_at' | 'datasets_count'>('created_at');
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
 
   const API_BASE = 'http://localhost:3001/api';
 
@@ -81,8 +84,8 @@ export const ProjectManager: React.FC<ProjectManagerProps> = ({ onProjectSelect 
     }
   };
 
-  const deleteProject = async (projectId: string) => {
-    if (!confirm('Are you sure you want to delete this project? This action cannot be undone.')) {
+  const deleteProject = async (projectId: string, projectName: string) => {
+    if (!confirm(`Are you sure you want to delete "${projectName}"? This action cannot be undone.`)) {
       return;
     }
 
@@ -102,216 +105,241 @@ export const ProjectManager: React.FC<ProjectManagerProps> = ({ onProjectSelect 
     }
   };
 
+  // Enhanced filtering and sorting
+  const filteredAndSortedProjects = projects
+    .filter(project => 
+      project.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      project.description.toLowerCase().includes(searchTerm.toLowerCase())
+    )
+    .sort((a, b) => {
+      let comparison = 0;
+      switch (sortBy) {
+        case 'name':
+          comparison = a.name.localeCompare(b.name);
+          break;
+        case 'created_at':
+          comparison = new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
+          break;
+        case 'datasets_count':
+          comparison = (a.datasets_count || 0) - (b.datasets_count || 0);
+          break;
+        default:
+          comparison = 0;
+      }
+      return sortOrder === 'asc' ? comparison : -comparison;
+    });
+
   if (loading && projects.length === 0) {
     return (
-      <div style={{ padding: '2rem', textAlign: 'center' }}>
-        <div style={{ fontSize: '1.5rem', marginBottom: '1rem' }}>🔄</div>
-        <p>Loading projects...</p>
+      <div className="flex items-center justify-center p-8">
+        <div className="text-center">
+          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto mb-4"></div>
+          <p className="text-gray-600">Loading projects...</p>
+        </div>
       </div>
     );
   }
 
   return (
-    <div style={{ padding: '1.5rem' }}>
-      <div style={{ 
-        display: 'flex', 
-        justifyContent: 'space-between', 
-        alignItems: 'center', 
-        marginBottom: '2rem' 
-      }}>
-        <h2 style={{ margin: 0, color: '#1f2937' }}>📊 Projects</h2>
-        <button
-          onClick={() => setShowCreateForm(true)}
-          style={{
-            backgroundColor: '#3b82f6',
-            color: 'white',
-            padding: '0.75rem 1.5rem',
-            borderRadius: '8px',
-            border: 'none',
-            cursor: 'pointer',
-            fontWeight: 'bold'
-          }}
-        >
-          + Create Project
-        </button>
+    <div className="p-6 max-w-7xl mx-auto">
+      {/* Header */}
+      <div className="mb-8">
+        <div className="flex items-center justify-between mb-4">
+          <div>
+            <h2 className="text-3xl font-bold text-gray-900 mb-2">📊 Projects</h2>
+            <p className="text-gray-600">Organize your datasets and analyses into projects</p>
+          </div>
+          <button
+            onClick={() => setShowCreateForm(true)}
+            className="flex items-center space-x-2 px-6 py-3 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors shadow-sm"
+          >
+            <span className="text-lg">+</span>
+            <span className="font-semibold">Create Project</span>
+          </button>
+        </div>
+
+        {/* Error Display */}
+        {error && (
+          <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-lg">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center">
+                <span className="text-red-500 text-lg mr-2">⚠️</span>
+                <p className="text-red-700">{error}</p>
+              </div>
+              <button 
+                onClick={() => setError(null)}
+                className="text-red-500 hover:text-red-700"
+              >
+                ✕
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
-      {error && (
-        <div style={{
-          backgroundColor: '#fee2e2',
-          color: '#dc2626',
-          padding: '1rem',
-          borderRadius: '8px',
-          marginBottom: '1rem'
-        }}>
-          {error}
-        </div>
-      )}
-
+      {/* Create Project Form */}
       {showCreateForm && (
-        <div style={{
-          backgroundColor: 'white',
-          padding: '1.5rem',
-          borderRadius: '8px',
-          boxShadow: '0 4px 6px rgba(0, 0, 0, 0.1)',
-          marginBottom: '2rem'
-        }}>
-          <h3 style={{ marginTop: 0, color: '#1f2937' }}>Create New Project</h3>
-          <form onSubmit={createProject}>
-            <div style={{ marginBottom: '1rem' }}>
-              <label style={{ display: 'block', marginBottom: '0.5rem', fontWeight: 'bold' }}>
-                Project Name *
-              </label>
-              <input
-                type="text"
-                value={newProject.name}
-                onChange={(e) => setNewProject(prev => ({ ...prev, name: e.target.value }))}
-                style={{
-                  width: '100%',
-                  padding: '0.75rem',
-                  border: '1px solid #d1d5db',
-                  borderRadius: '6px',
-                  fontSize: '1rem'
-                }}
-                placeholder="e.g., Customer Analytics Dashboard"
-                required
-              />
-            </div>
-            
-            <div style={{ marginBottom: '1.5rem' }}>
-              <label style={{ display: 'block', marginBottom: '0.5rem', fontWeight: 'bold' }}>
-                Description
-              </label>
-              <textarea
-                value={newProject.description}
-                onChange={(e) => setNewProject(prev => ({ ...prev, description: e.target.value }))}
-                style={{
-                  width: '100%',
-                  padding: '0.75rem',
-                  border: '1px solid #d1d5db',
-                  borderRadius: '6px',
-                  fontSize: '1rem',
-                  minHeight: '100px',
-                  resize: 'vertical'
-                }}
-                placeholder="Describe your project goals and datasets..."
-              />
-            </div>
+        <div className="mb-8">
+          <div className="bg-white rounded-xl border border-gray-200 p-6 shadow-sm">
+            <h3 className="text-lg font-semibold text-gray-900 mb-4">Create New Project</h3>
+            <form onSubmit={createProject} className="space-y-4">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-2">
+                  Project Name *
+                </label>
+                <input
+                  type="text"
+                  value={newProject.name}
+                  onChange={(e) => setNewProject(prev => ({ ...prev, name: e.target.value }))}
+                  className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                  placeholder="e.g., Customer Analytics Dashboard"
+                  required
+                />
+              </div>
+              
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-2">
+                  Description
+                </label>
+                <textarea
+                  value={newProject.description}
+                  onChange={(e) => setNewProject(prev => ({ ...prev, description: e.target.value }))}
+                  className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 resize-none"
+                  placeholder="Describe your project goals and datasets..."
+                  rows={3}
+                />
+              </div>
 
-            <div style={{ display: 'flex', gap: '1rem' }}>
-              <button
-                type="submit"
-                disabled={loading}
-                style={{
-                  backgroundColor: loading ? '#9ca3af' : '#10b981',
-                  color: 'white',
-                  padding: '0.75rem 1.5rem',
-                  borderRadius: '6px',
-                  border: 'none',
-                  cursor: loading ? 'not-allowed' : 'pointer',
-                  fontWeight: 'bold'
-                }}
-              >
-                {loading ? 'Creating...' : 'Create Project'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowCreateForm(false)}
-                style={{
-                  backgroundColor: '#6b7280',
-                  color: 'white',
-                  padding: '0.75rem 1.5rem',
-                  borderRadius: '6px',
-                  border: 'none',
-                  cursor: 'pointer'
-                }}
-              >
-                Cancel
-              </button>
-            </div>
-          </form>
+              <div className="flex space-x-3">
+                <button
+                  type="submit"
+                  disabled={loading || !newProject.name.trim()}
+                  className={`flex items-center space-x-2 px-6 py-3 rounded-lg font-medium transition-colors ${
+                    loading || !newProject.name.trim()
+                      ? 'bg-gray-300 text-gray-500 cursor-not-allowed'
+                      : 'bg-green-600 text-white hover:bg-green-700'
+                  }`}
+                >
+                  {loading ? (
+                    <>
+                      <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div>
+                      <span>Creating...</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>✨</span>
+                      <span>Create Project</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowCreateForm(false)}
+                  className="px-6 py-3 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300 transition-colors"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
 
-      <div style={{
-        display: 'grid',
-        gridTemplateColumns: 'repeat(auto-fill, minmax(350px, 1fr))',
-        gap: '1.5rem'
-      }}>
-        {projects.length === 0 ? (
-          <div style={{
-            gridColumn: '1 / -1',
-            textAlign: 'center',
-            padding: '3rem',
-            backgroundColor: 'white',
-            borderRadius: '8px',
-            border: '2px dashed #d1d5db'
-          }}>
-            <div style={{ fontSize: '3rem', marginBottom: '1rem' }}>📊</div>
-            <h3 style={{ color: '#6b7280', marginBottom: '0.5rem' }}>No Projects Yet</h3>
-            <p style={{ color: '#9ca3af' }}>Create your first project to get started with ChronoLeap</p>
+      {/* Search and Sort Controls */}
+      <div className="mb-6 flex flex-col sm:flex-row gap-4">
+        <div className="flex-1">
+          <input
+            type="text"
+            placeholder="Search projects..."
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+          />
+        </div>
+        <div className="flex gap-2">
+          <select
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as any)}
+            className="px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+          >
+            <option value="created_at">Sort by Date</option>
+            <option value="name">Sort by Name</option>
+            <option value="datasets_count">Sort by Datasets</option>
+          </select>
+          <button
+            onClick={() => setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc')}
+            className="px-3 py-2 border border-gray-300 rounded-lg hover:bg-gray-50 focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+          >
+            {sortOrder === 'asc' ? '↑' : '↓'}
+          </button>
+        </div>
+      </div>
+
+      {/* Projects Grid */}
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+        {filteredAndSortedProjects.length === 0 ? (
+          <div className="col-span-full">
+            <div className="text-center py-12 bg-white rounded-xl border-2 border-dashed border-gray-300">
+              <div className="text-6xl mb-4">📊</div>
+              <h3 className="text-lg font-semibold text-gray-900 mb-2">
+                {projects.length === 0 ? 'No Projects Yet' : 'No Matching Projects'}
+              </h3>
+              <p className="text-gray-600 mb-4">
+                {projects.length === 0 
+                  ? 'Create your first project to get started with ChronoLeap' 
+                  : 'Try adjusting your search criteria'
+                }
+              </p>
+              {projects.length === 0 && (
+                <button
+                  onClick={() => setShowCreateForm(true)}
+                  className="px-6 py-3 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
+                >
+                  Create First Project
+                </button>
+              )}
+            </div>
           </div>
         ) : (
-          projects.map(project => (
+          filteredAndSortedProjects.map(project => (
             <div
               key={project.id}
-              style={{
-                backgroundColor: 'white',
-                padding: '1.5rem',
-                borderRadius: '8px',
-                boxShadow: '0 1px 3px rgba(0, 0, 0, 0.1)',
-                cursor: 'pointer',
-                transition: 'transform 0.2s',
-                border: '1px solid #e5e7eb'
-              }}
+              className="bg-white rounded-xl shadow-sm border border-gray-200 p-6 hover:shadow-md hover:-translate-y-1 transition-all duration-200 cursor-pointer group"
               onClick={() => onProjectSelect(project)}
-              onMouseOver={(e) => e.currentTarget.style.transform = 'translateY(-2px)'}
-              onMouseOut={(e) => e.currentTarget.style.transform = 'translateY(0)'}
             >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'start' }}>
-                <h3 style={{ 
-                  margin: '0 0 0.5rem 0', 
-                  color: '#1f2937',
-                  fontSize: '1.25rem'
-                }}>
-                  {project.name}
-                </h3>
+              <div className="flex items-start justify-between mb-4">
+                <div className="min-w-0 flex-1">
+                  <h3 className="text-lg font-semibold text-gray-900 mb-2 group-hover:text-blue-600 transition-colors truncate">
+                    {project.name}
+                  </h3>
+                  <p className="text-gray-600 text-sm line-clamp-3 leading-relaxed">
+                    {project.description || 'No description provided'}
+                  </p>
+                </div>
                 <button
                   onClick={(e) => {
                     e.stopPropagation();
-                    deleteProject(project.id);
+                    deleteProject(project.id, project.name);
                   }}
-                  style={{
-                    backgroundColor: 'transparent',
-                    border: 'none',
-                    color: '#dc2626',
-                    cursor: 'pointer',
-                    fontSize: '1.2rem',
-                    padding: '0.25rem'
-                  }}
-                  title="Delete project"
+                  className="opacity-0 group-hover:opacity-100 p-2 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-all duration-200"
+                  title={`Delete ${project.name}`}
                 >
                   🗑️
                 </button>
               </div>
               
-              <p style={{ 
-                color: '#6b7280', 
-                marginBottom: '1rem',
-                lineHeight: '1.5'
-              }}>
-                {project.description || 'No description provided'}
-              </p>
-              
-              <div style={{ 
-                display: 'flex', 
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                fontSize: '0.875rem',
-                color: '#9ca3af'
-              }}>
-                <span>📁 {project.datasets_count || 0} datasets</span>
-                <span>Created {new Date(project.created_at).toLocaleDateString()}</span>
+              <div className="flex items-center justify-between pt-4 border-t border-gray-100">
+                <div className="flex items-center space-x-1 text-sm text-gray-600">
+                  <span>📁</span>
+                  <span>{project.datasets_count || 0} datasets</span>
+                </div>
+                <p className="text-xs text-gray-500">
+                  {new Date(project.created_at).toLocaleDateString('en-US', {
+                    year: 'numeric',
+                    month: 'short',
+                    day: 'numeric'
+                  })}
+                </p>
               </div>
             </div>
           ))
